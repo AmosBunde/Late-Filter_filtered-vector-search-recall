@@ -19,22 +19,24 @@ On 10 million CLIP image embeddings with real tag filters:
    64 probes recall is 0.94 for filters of 1% or more, 0.85 for 0.1% to 1%, and 0.48 to
    0.67 below that. With 256 probes it reaches 0.97 at 0.1% to 1% and only 0.66 for the
    rarest. The matching rows are in lists that are never probed. LanceDB with the filter
-   applied before the search behaves the same way (0.95 at 0.1% to 1%, 0.66 for rare
-   filters).
-4. **For rare filters, scanning the matching rows is exact and fast**: 0.1 to 2 ms at
+   applied before the search shows the same pattern (0.95 at 0.1% to 1%, 0.66 to 0.67
+   for the two rarest bins). Its 64 probes cover 2.0% of its partitions, so the fair
+   FAISS comparison is 256 probes (1.6% of lists), not 64 (0.4%).
+4. **For rare filters, scanning the matching rows is exact and fast**: 0.1 to 2.3 ms at
    the median when the filter passes under 0.1% of 10 million rows. It is slow for
    common filters: 13 ms at 0.1% to 1%, 270 ms at 1% or more.
 5. **A two-way router is close but leaves a gap.** Scanning below about 148,000 matching
    rows and filtering during the search above it gave recall 1.00 in four bins and 0.946
-   in the fifth, with a worst 95th-percentile latency of 52 ms. The gap is the middle:
-   filters passing roughly 0.1% to 2%, where the scan is getting slow and 64 probes are
-   not yet accurate.
+   in the fifth, with a worst 95th-percentile latency of 52 ms. The gap is filters
+   passing roughly 1% to 5%, where the scan is slow (median 53 ms at 1% to 1.5%) and 64
+   probes are not yet accurate (recall 0.87 to 0.94).
 6. **A graph index with a filter failed quietly.** FAISS HNSW with an ID selector at 1
    million vectors did not slow down for rare filters; it returned too little. Recall
-   was 0.11 for the rarest filters at the larger search depth.
+   was 0.11 for the rarest filters at the larger search depth. The IVF index at the same
+   size was also poor there (0.17 with 64 probes, 0.31 with 256), so the loss is not
+   special to the graph; what is special is that nothing in its latency shows it.
 
-Of nine predictions, two were supported, two were mixed, four were not supported and
-one could not be tested as written.
+Of nine predictions, two were supported, two were mixed and five were not supported.
 
 ## Setup
 
@@ -102,8 +104,11 @@ LanceDB at 10 million, recall@10 (median latency in ms on its own thread pool):
 | 0.1% to 1% | 0.25 (30) | 0.64 (210) | 0.95 (9.7) |
 | 1% or more | 0.68 (30) | 0.97 (212) | 0.97 (16.2) |
 
-In LanceDB, applying the filter before the search was both more accurate and faster
-than applying it after, at every selectivity.
+In LanceDB, applying the filter before the search was more accurate than applying it
+after with a limit of 10 or 100 at every selectivity, and at least as accurate as a
+limit of 1,000 (level in the most common bin, 0.974 against 0.972). It was faster than
+limits of 100 and 1,000 everywhere. Against a limit of 10 it was slower for the three
+most common bins (8.1, 9.7 and 16.2 ms against 6.5, 7.6 and 8.7 ms).
 
 ## Build cost
 
@@ -112,12 +117,12 @@ than applying it after, at every selectivity.
 | FAISS IVF, 4,096 lists | 1 million | 69 s | 0.20 GB |
 | FAISS HNSW, M=32 | 1 million | 380 s | 0.46 GB |
 | FAISS IVF, 16,384 lists | 10 million | 28 min | 2.0 GB |
-| LanceDB table + tag index + IVF-PQ, 1,000 partitions | 1 million | 73 s | 0.87 GB |
+| LanceDB table + tag index + IVF-PQ, 1,000 partitions | 1 million | 74 s | 0.87 GB |
 | LanceDB table + tag index + IVF-PQ, 3,162 partitions | 10 million | 11 min | 8.8 GB |
 
 The LanceDB size includes the full 32-bit vectors (7.7 GB at 10 million); FAISS stored
-the original bytes. The FAISS build time at 10 million is mostly clustering 16,384
-lists on a laptop CPU.
+the original bytes. The FAISS build at 10 million covers clustering 16,384 lists and
+assigning 10 million vectors to them on a laptop CPU; the two were not timed separately.
 
 ## The router
 
@@ -133,7 +138,13 @@ other half.
 At 10 million the router scans for every filter under about 1.5% and so inherits the
 scan's cost there (median 14 ms, p95 39 ms at 0.1% to 1%), and it hands the common
 filters to a search whose recall is 0.94. To close the gap one would raise the probes
-for mid-selectivity filters or use a faster scan; neither was tested.
+for filters passing 1% to 5% or use a faster scan; neither was tested.
+
+How far to trust this. The routed latency is put together from two separately timed
+runs, not from running a router. Each bin's score rests on 100 held-out queries. At 10
+million the failure is robust: no threshold meets both targets on any of 60 other
+splits. At 1 million the pass is not: the lowest bin recall ranges from 0.91 to 0.98
+over 60 other splits, and 53% of them meet both targets.
 
 ## Predictions
 
@@ -141,19 +152,21 @@ for mid-selectivity filters or use a faster scan; neither was tested.
 |---|---|---|---|
 | 1 | After-filter, fetch 100, 10 million: recall below 0.5 under 1%, below 0.1 under 0.1% | Below 0.5 in all four bins (0.15 to 0.24); not below 0.1 in any (0.15 to 0.22) | Mixed |
 | 2 | More than half of 0.1% to 1% queries are short answers | 89% | Supported |
-| 3 | Candidates needed for recall 0.9 is within 3x of 10 / selectivity | Not reached with 10,000 candidates in any bin under 1%; in the top bin it lies between 100 and 1,000 against a predicted 75 to 670 | Not testable as written |
+| 3 | Candidates needed for recall 0.9 is within 3x of 10 / selectivity | At 0.1% to 1% the predicted upper bound is about 9,100 candidates and 10,000 reached only 0.85; in rarer bins 0.9 is out of reach at 64 probes; the top bin (between 100 and 1,000 against a predicted 75 to 670) is no test | Not supported |
 | 4 | After-filter recall differs by under 0.1 between sizes | Higher at 10 million by up to 0.16 (fetch 100) and 0.32 (fetch 10,000) in rare bins | Not supported |
 | 5 | During, 64 probes: 0.9 or more in the two most common bins, under 0.8 in the rarest | 0.94 and 0.85; 0.53 in the rarest | Mixed |
-| 6 | Scan and during-search cross over between 0.1% and 1% at 10 million | They are level at 0.01% to 0.1% (2.3 against 2.1 ms); the scan is six times slower at 0.1% to 1% | Not supported |
-| 7 | HNSW with a selector: latency at least 5x higher for the rarest filters | Latency was lower for rare filters (0.96 against 1.29 ms); recall fell to 0.11 instead | Not supported |
+| 6 | Scan and during-search cross over between 0.1% and 1% at 10 million | A crossover exists but a decade lower: level at 0.01% to 0.1% (2.3 against 2.1 ms), and the scan is six times slower at 0.1% to 1% | Not supported |
+| 7 | HNSW with a selector: latency at least 5x higher for the rarest filters | Latency was lower for rare filters at both depths (256: 0.96 against 1.29 ms; 64: 0.33 against 0.72 ms); recall fell to 0.11 and 0.07 instead | Not supported |
 | 8 | LanceDB: filter before is at least as accurate as after in every bin; over half of queries under 1% are short with the filter after | True in every bin at both sizes; 91% short at 10 million, 97% at 1 million | Supported |
 | 9 | Router: recall 0.95 or more in every bin, p95 under 50 ms, 10 million | 0.946 and 52 ms | Not supported, narrowly |
 
 What I got wrong, in substance:
 
 - I expected rare filters to be nearly hopeless for filtering after the search (recall
-  under 0.1). They were bad but not that bad, because in this data a query's tags are
-  correlated with its vector: photos with the tag are over-represented near the query.
+  under 0.1). They were bad but not that bad. The likely reason, which I did not
+  measure directly, is that in this data a query's tags are correlated with its vector,
+  so photos with the tag are over-represented near the query: with independent tags,
+  100 candidates and a filter of 0.001% would leave about 0.001 survivors.
 - I expected recall to depend on selectivity alone. It was higher at 10 million than at
   1 million for the same selectivity. One reading, made after the fact: at 1 million a
   filter in the rarest bin matches about 6 rows, so every one of them must be found
@@ -163,7 +176,10 @@ What I got wrong, in substance:
   worse, because latency dashboards would not show it.
 - Prediction 3 missed a structural limit: filtering after an IVF search can never beat
   filtering during the search at the same number of probes, because both see the same
-  lists. At 10,000 candidates the two are nearly equal.
+  lists. At 10,000 candidates the two are equal in the two most common bins, and
+  filtering after is still 0.06 to 0.08 behind in the three rarer ones. The second
+  amendment in the plan called this prediction untestable; an independent check of this
+  report argued that was too kind, and I agree: it is graded not supported.
 
 ## Limits
 
@@ -180,12 +196,28 @@ What I got wrong, in substance:
   different graph implementation would shift the numbers. The FAISS HNSW result is for
   FAISS's selector support, not for filtered graph search in general: indexes built for
   filtering (for example ACORN or filtered DiskANN) were not tested.
-- Timing. Latencies come from a final pass on a rested machine. Against the pass before
-  it, the median of a cell moved by a factor of 1.05 at 1 million and 1.11 at 10
-  million at the median, and by up to 1.8 in the worst cell (the largest scans). An
-  earlier pass that ran straight after the index builds was up to 4.6 times slower and
-  is not used; it is kept in `results/before_filter_speedup/`.
+- Timing is the weakest part. Each latency is one timed pass after a warm-up pass. The
+  final pass started under two minutes after the pass before it and about six minutes
+  after the LanceDB run, so the machine was not rested. Against the pass before it, a
+  cell's median moved by a factor of 1.05 at 1 million and 1.11 at 10 million at the
+  median, and by 1.8 in the worst cell (filter during search, 16 probes, 0.01% to 0.1%,
+  10 million). In the final pass at 10 million, 16 probes timed slower than 64 probes
+  in every bin, which can only be drift. Only seven methods were timed in both passes;
+  the fetch-10, fetch-1,000, fetch-10,000 and HNSW filter-after latencies have one
+  usable timing. The first pass, straight after the index builds, was up to 5 times
+  slower and is not used; it is kept in `results/before_filter_speedup/`. Treat
+  latencies as good to a factor of two, and the 52 ms against a 50 ms target as a tie.
+- Filter-during-search latency includes building the selector bitmap in Python on every
+  query. For a common filter at 10 million that means a 10-million-element array, which
+  is probably a large part of the 4.8 ms. A compiled or cached bitmap would lower it,
+  and would move the crossover with the scan and the router's threshold.
+- The share of lists probed is not constant: 64 probes is 1.6% of lists at 1 million
+  and 0.4% at 10 million in FAISS, and 6.4% and 2.0% of partitions in LanceDB. The two
+  sizes also use different query samples. Comparisons across sizes and across libraries
+  at "64 probes" are therefore loose.
 - My own filter code was slow in the first pass (intersecting a rare tag with a common
   one walked the common tag's whole list). It was fixed after seeing results, which the
   second amendment in the plan records. Recall figures were unaffected.
-- 200 queries per bin. Intervals on recall are about 0.03 to 0.05 either side.
+- 200 queries per bin. Intervals on recall are 0.01 to 0.06 either side (median 0.04).
+- LanceDB results were scored by recomputing exact distances, but were not re-checked
+  against the tags; no query returned more rows than match its filter.

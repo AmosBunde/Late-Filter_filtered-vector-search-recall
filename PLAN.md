@@ -156,3 +156,12 @@ returns the same rows as before.
   the recall of filtering during the search with the same probes, which is below 0.9
   there. This is reported as a finding, and the prediction as not testable except in
   the most common bin.
+
+**1 December 2026, after an independent check of the report against the result files.**
+No run was repeated. Corrections to what the second amendment says:
+
+- Prediction 3 is graded not supported, not untestable. In the 0.1% to 1% bin the
+  predicted upper bound was about 9,100 candidates, and 10,000 reached recall 0.85.
+- "A rested machine" was wrong. The final timing pass began under two minutes after the
+  pass before it. The report now says so and treats latencies as good to a factor of
+  two.

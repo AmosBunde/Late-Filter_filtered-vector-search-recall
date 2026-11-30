@@ -36,24 +36,25 @@ dataset), recall@10 by how much of the data passes the filter:
   with the same probes.
 - **Filtering during the search is not enough for rare filters.** The matching rows sit
   in lists that are never probed. LanceDB's prefilter shows the same pattern.
-- **Scanning only the matching rows is exact**, and takes 0.1 to 2 ms when the filter
+- **Scanning only the matching rows is exact**, and takes 0.1 to 2.3 ms when the filter
   passes under 0.1% of 10 million rows, but 270 ms when it passes 1% or more.
 - **A router between the two** reached recall 0.946 or better in every bin with a worst
   95th-percentile latency of 52 ms, narrowly missing the target I had set (0.95 and
-  50 ms). The gap is in filters passing about 0.1% to 2%.
+  50 ms). The gap is in filters passing about 1% to 5%.
 - **FAISS HNSW with a filter lost recall without slowing down** (0.11 for the rarest
-  filters at 1 million vectors).
+  filters at 1 million vectors, where IVF with 256 probes got 0.31).
 
-Of nine predictions, two were supported, two were mixed, four were not supported and
-one could not be tested as written. The report says which and why.
+Of nine predictions, two were supported, two were mixed and five were not supported.
+The report says which and why.
 
 ## Limits
 
 Ten million vectors on one laptop, one dataset, fixed index settings, 200 queries per
 selectivity bin. It does not measure a ten-billion-vector or distributed system, a
 partitioned index, or indexes built for filtering such as ACORN or filtered DiskANN.
-Latencies moved by about 5% to 11% between two timing passes, and by up to 1.8 times in
-the worst cell. See [REPORT.md](REPORT.md#limits).
+Latencies are the weakest part: they moved by about 5% to 11% between two timing
+passes and by 1.8 times in the worst cell, so treat them as good to a factor of two.
+Recall figures were identical across passes. See [REPORT.md](REPORT.md#limits).
 
 ## Run it
 
