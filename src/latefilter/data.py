@@ -73,7 +73,11 @@ class Corpus:
         for other in lists[1:]:
             if len(out) == 0:
                 break
-            out = np.intersect1d(out, other, assume_unique=True)
+            # Look each row of the short list up in the long one: the cost grows with
+            # the short list, not with the long one.
+            pos = np.searchsorted(other, out)
+            pos[pos == len(other)] = len(other) - 1
+            out = out[other[pos] == out]
         return out
 
     def rows_have_tags(self, rows: np.ndarray, tags) -> np.ndarray:

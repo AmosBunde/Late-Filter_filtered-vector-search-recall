@@ -72,3 +72,26 @@ def test_ivf_distances_are_exact_and_filters_agree(tmp_path, monkeypatch):
     ids2, d2 = fm.ivf_filter_after(c, index, q, tags, kprime=3000, nprobe=8)
     assert np.allclose(d2, true_d)
     assert recall(d, true_d) == 1.0
+
+
+def test_bitmap_selector_same_bits_for_few_and_many_rows():
+    from latefilter import faiss_methods as fm
+
+    n = 10_000
+    rng = np.random.default_rng(0)
+    for size in (3, 50, 5000):
+        rows = np.sort(rng.choice(n, size=size, replace=False))
+        _, bits = fm.bitmap_selector(n, rows)
+        mask = np.zeros(n, dtype=bool)
+        mask[rows] = True
+        assert np.array_equal(bits, np.packbits(mask, bitorder="little"))
+
+
+def test_matching_rows_with_a_rare_and_a_common_tag():
+    c = toy_corpus(n=4000, ntags=6, seed=3)
+    dense = c.tags_by_row.toarray()
+    counts = dense.sum(axis=0)
+    rare, common = int(np.argmin(counts)), int(np.argmax(counts))
+    want = np.flatnonzero(dense[:, [rare, common]].all(axis=1))
+    assert np.array_equal(c.matching_rows([common, rare]), want)
+    assert np.array_equal(c.matching_rows([rare, common]), want)

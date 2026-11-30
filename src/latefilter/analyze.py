@@ -114,3 +114,179 @@ def needed_kprime(df: pd.DataFrame, n: int, target: float = 0.9) -> dict:
         out[label] = {"needed_kprime": reached[0] if reached else None, "largest_tested": ks[-1],
                       "ten_over_selectivity": 10 / gsel}
     return out
+
+
+def published_truth_check(n: int = 10_000_000) -> dict:
+    """Compare this study's exact answers with the track's published ground truth."""
+    from .data import DATA, YFCC, read_gt
+
+    path = DATA / f"queries_n{n}.json"
+    if not path.exists():
+        return {}
+    qs = json.loads(path.read_text())["queries"]
+    gt_ids, _ = read_gt(YFCC / "GT.public.ibin")
+    full = [q for q in qs if q["matches"] >= 10]
+    same_set = sum(set(q["true_ids"]) == set(int(v) for v in gt_ids[q["query"]]) for q in full)
+    overlap = float(np.mean([len(set(q["true_ids"]) & set(int(v) for v in gt_ids[q["query"]])) / 10 for q in full]))
+    return {"queries_compared": len(full), "identical_id_sets": int(same_set), "mean_overlap": overlap}
+
+
+def cell(s: pd.DataFrame, n: int, method: str, label: str, col: str) -> float:
+    r = s[(s["n"] == n) & (s["method"] == method) & (s["bin"] == label)]
+    return float(r[col].iloc[0]) if len(r) else float("nan")
+
+
+def checks(s: pd.DataFrame, df: pd.DataFrame, sizes: list[int]) -> dict:
+    """The numbers each prediction turns on. Verdicts are written in REPORT.md."""
+    out = {}
+    big = max(sizes)
+    rec = lambda n, m: {b: cell(s, n, m, b, "recall") for b in BIN_LABELS}
+    out["p1_after_k100_recall"] = rec(big, "ivf_after_k100")
+    out["p2_after_k100_short_share"] = {b: cell(s, big, "ivf_after_k100", b, "short_share") for b in BIN_LABELS}
+    out["p3_needed_kprime"] = needed_kprime(df, big)
+    if len(sizes) > 1:
+        small = min(sizes)
+        diffs = {}
+        for k in (10, 100, 1000, 10000):
+            m = f"ivf_after_k{k}"
+            diffs[m] = {b: cell(s, big, m, b, "recall") - cell(s, small, m, b, "recall") for b in BIN_LABELS}
+        out["p4_recall_big_minus_small"] = diffs
+    out["p5_during_p64_recall"] = {str(n): rec(n, "ivf_during_p64") for n in sizes}
+    out["p6_median_ms"] = {
+        "scan": {b: cell(s, big, "scan", b, "ms_median") for b in BIN_LABELS},
+        "ivf_during_p64": {b: cell(s, big, "ivf_during_p64", b, "ms_median") for b in BIN_LABELS},
+    }
+    for ef in (64, 256):
+        m = f"hnsw_during_ef{ef}"
+        if (s["method"] == m).any():
+            n = int(s[s["method"] == m]["n"].iloc[0])
+            out[f"p7_{m}"] = {
+                "median_ms": {b: cell(s, n, m, b, "ms_median") for b in BIN_LABELS},
+                "recall": {b: cell(s, n, m, b, "recall") for b in BIN_LABELS},
+            }
+    lance = {}
+    for n in sizes:
+        d = df[(df["n"] == n) & (df["method"] == "lance_after_k100") & (df["selectivity"] < 1e-2)]
+        if len(d):
+            lance[str(n)] = {
+                "before_recall": rec(n, "lance_before"),
+                "after_k100_recall": rec(n, "lance_after_k100"),
+                "after_k100_short_share_below_1e-2": float(d["short"].mean()),
+            }
+    out["p8_lance"] = lance
+    out["p9_router"] = {str(n): router(df, n) for n in sizes}
+    return out
+
+
+def figures(s: pd.DataFrame, sizes: list[int]) -> None:
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    img = RESULTS.parent / "docs" / "img"
+    img.mkdir(parents=True, exist_ok=True)
+    x = np.arange(len(BIN_LABELS))
+    series = [
+        ("ivf_after_k100", "filter after, fetch 100", "#b3261e", "o", "-"),
+        ("ivf_after_k1000", "filter after, fetch 1,000", "#e0876a", "o", "--"),
+        ("ivf_after_k10000", "filter after, fetch 10,000", "#f0c4b0", "o", ":"),
+        ("ivf_during_p64", "filter during, 64 probes", "#1f5fa8", "s", "-"),
+        ("ivf_during_p256", "filter during, 256 probes", "#7fa8d6", "s", "--"),
+        ("scan", "scan matching rows", "#2e7d32", "^", "-"),
+    ]
+    for col, ylabel, name, log in (
+        ("recall", "Recall@10", "recall", False),
+        ("ms_median", "Median latency per query (ms, one thread)", "latency", True),
+        ("short_share", "Share of queries returning too few results", "short", False),
+    ):
+        fig, axes = plt.subplots(1, len(sizes), figsize=(6.2 * len(sizes), 4.2), sharey=True, squeeze=False)
+        for ax, n in zip(axes[0], sizes):
+            for m, label, color, marker, ls in series:
+                y = [cell(s, n, m, b, col) for b in BIN_LABELS]
+                ax.plot(x, y, color=color, marker=marker, ls=ls, label=label, lw=1.8, ms=5)
+            ax.set_xticks(x, ["under 0.001%", "0.001% to 0.01%", "0.01% to 0.1%", "0.1% to 1%", "1% or more"], fontsize=8)
+            ax.set_xlabel("Share of the data that passes the filter")
+            ax.set_title(f"{n:,} vectors (FAISS IVF)", fontsize=10)
+            if log:
+                ax.set_yscale("log")
+            ax.grid(alpha=0.25)
+            for side in ("top", "right"):
+                ax.spines[side].set_visible(False)
+        axes[0][0].set_ylabel(ylabel)
+        handles, labels = axes[0][0].get_legend_handles_labels()
+        fig.legend(handles, labels, loc="lower center", ncol=3, fontsize=8, frameon=False)
+        fig.tight_layout(rect=(0, 0.1, 1, 1))
+        fig.savefig(img / f"{name}.png", dpi=150)
+        plt.close(fig)
+
+
+# The second pass re-timed only these; its file carries first-pass numbers for the rest.
+RETIMED_IN_SECOND_PASS = {
+    "ivf_after_k100", "ivf_during_p16", "ivf_during_p64", "ivf_during_p256", "scan",
+    "hnsw_during_ef64", "hnsw_during_ef256",
+}
+
+
+def timing_passes(sizes: list[int]) -> dict:
+    """Timing was taken in three passes. The first (results/before_filter_speedup) ran
+    straight after the index builds and before the filter code was sped up. The second
+    (results/second_pass) and the final pass ran the same code on a rested machine, so
+    the ratio between them is the repeat error of the latencies reported."""
+    out = {}
+    for n in sizes:
+        final = json.loads((RESULTS / f"faiss_n{n}.json").read_text())["methods"]
+        per = {}
+        ratios = []
+        for tag in ("before_filter_speedup", "second_pass"):
+            p = RESULTS / tag / f"faiss_n{n}.json"
+            if not p.exists():
+                continue
+            old = json.loads(p.read_text())["methods"]
+            for m in sorted(set(old) & set(final)):
+                a, b = pd.DataFrame(old[m]), pd.DataFrame(final[m])
+                for lab in BIN_LABELS:
+                    x0 = float(a[a["bin"] == lab]["ms"].median())
+                    x1 = float(b[b["bin"] == lab]["ms"].median())
+                    per.setdefault(tag, {}).setdefault(m, {})[lab] = {"earlier_ms_median": x0, "final_ms_median": x1}
+                    if tag == "second_pass" and (m in RETIMED_IN_SECOND_PASS):
+                        ratios.append(max(x0, x1) / min(x0, x1))
+        per["repeat_error"] = {
+            "cells": len(ratios),
+            "median_ratio": float(np.median(ratios)) if ratios else None,
+            "max_ratio": float(np.max(ratios)) if ratios else None,
+        }
+        out[str(n)] = per
+    return out
+
+
+def main() -> None:
+    sizes = [n for n in (1_000_000, 10_000_000) if (RESULTS / f"faiss_n{n}.json").exists()]
+    df = pd.concat([load(n) for n in sizes], ignore_index=True)
+    s = summarize(df)
+    s.to_csv(RESULTS / "by_method_and_bin.csv", index=False, float_format="%.4f")
+    builds = {}
+    for n in sizes:
+        for lib in ("faiss", "lance"):
+            p = RESULTS / f"{lib}_n{n}.json"
+            if p.exists():
+                builds[f"{lib}_n{n}"] = json.loads(p.read_text())["build"]
+    from .data import DATA
+
+    samples = {}
+    for n in sizes:
+        q = json.loads((DATA / f"queries_n{n}.json").read_text())
+        samples[str(n)] = {k: q[k] for k in ("public_queries", "queries_with_no_match", "queries_below_first_bin", "population_per_bin")}
+        samples[str(n)]["sampled_per_bin"] = {b: sum(1 for r in q["queries"] if r["bin"] == b) for b in BIN_LABELS}
+    summary = {
+        "sizes": sizes,
+        "samples": samples,
+        "builds": builds,
+        "published_truth_check": published_truth_check(),
+        "timing_passes": timing_passes(sizes),
+        "checks": checks(s, df, sizes),
+    }
+    (RESULTS / "summary.json").write_text(json.dumps(summary, indent=1))
+    figures(s, sizes)
+    pd.set_option("display.width", 200)
+    print(s[["n", "method", "bin", "queries", "recall", "short_share", "ms_median", "ms_p95"]].to_string())

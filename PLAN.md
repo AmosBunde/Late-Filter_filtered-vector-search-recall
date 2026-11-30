@@ -133,3 +133,26 @@ saw its numbers, so what follows is not blind to them.
   search with 64 probes had recall 0.22 in the rarest bin there, in the direction of
   prediction 5; LanceDB with the filter before the search had recall 0.44 in its rarest
   bin. The predictions are left as written.
+
+**1 December 2026, after the first full runs at both sizes.** These changes were made
+after seeing results. None changes a recall figure; the tests confirm every method
+returns the same rows as before.
+
+- Tag intersection. The 10 million timings showed scans of a few hundred rows taking
+  9 ms. The cause was my filter code: intersecting a rare tag with a common one walked
+  the whole list of the common tag. It now looks the short list up in the long one, and
+  the selector bitmap for a rare filter is built by setting only its bits. The methods
+  that evaluate the filter up front (scan, filter during search) were timed again. The
+  first timings are kept in `results/before_filter_speedup/`.
+- Timing passes. One method whose code had not changed (filter after, fetch 100) was
+  timed again as a check, and at 1 million its median was 4.6 times lower than in the
+  first pass, which had run straight after a six-minute index build. Every FAISS method
+  was therefore timed again in one pass on a rested machine. The latencies reported are
+  from that final pass; the pass before it is kept in `results/second_pass/` and the
+  ratio between the two is reported as the repeat error. LanceDB was timed once.
+- Prediction 7 did not say which search depth. Both (64 and 256) are reported.
+- Prediction 3 cannot be tested as written for filters under 1%: filtering after an IVF
+  search can never return more than the probed lists hold, so its recall is capped at
+  the recall of filtering during the search with the same probes, which is below 0.9
+  there. This is reported as a finding, and the prediction as not testable except in
+  the most common bin.

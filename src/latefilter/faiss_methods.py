@@ -72,9 +72,14 @@ def _clean(ids: np.ndarray, dist: np.ndarray):
 
 def bitmap_selector(n: int, rows: np.ndarray):
     """An ID selector over row ids 0..n-1. The bitmap must outlive the selector."""
-    mask = np.zeros(n, dtype=bool)
-    mask[rows] = True
-    bits = np.packbits(mask, bitorder="little")
+    if len(rows) * 64 < n:
+        # Few rows: set their bits directly instead of touching every row.
+        bits = np.zeros((n + 7) // 8, dtype=np.uint8)
+        np.bitwise_or.at(bits, rows >> 3, (1 << (rows & 7)).astype(np.uint8))
+    else:
+        mask = np.zeros(n, dtype=bool)
+        mask[rows] = True
+        bits = np.packbits(mask, bitorder="little")
     return faiss.IDSelectorBitmap(n, faiss.swig_ptr(bits)), bits
 
 
