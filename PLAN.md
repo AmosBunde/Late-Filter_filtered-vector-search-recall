@@ -110,3 +110,26 @@ One dataset, one laptop (4 cores, 8 threads, no GPU), single-thread query timing
 million vectors is three orders of magnitude below a ten-billion-vector system; the
 study measures how the effects depend on selectivity and how they change over one
 order of magnitude of size, and does not claim what happens at ten billion.
+
+## Amendments
+
+**1 December 2026, after a smoke test on the first 100,000 vectors and before any run
+at 1 million or 10 million.** The smoke test was run to check that the code works; I
+saw its numbers, so what follows is not blind to them.
+
+- LanceDB, filter after search: LanceDB filters the rows the vector search returns, so
+  the number fetched is the search limit. I had not specified it. It is now run with
+  limits of 10, 100 and 1,000 (keeping the first 10 survivors), to line up with the
+  FAISS k' values. Prediction 8's "filter applied after" refers to the limit of 100.
+- LanceDB settings, not stated above: 64 probes, refine factor 10, 48 sub-vectors;
+  1,000 partitions at 1 million and 3,162 at 10 million. LanceDB runs its queries on
+  its own thread pool, so its latency is not single-thread and is not compared
+  head-to-head with the FAISS latencies.
+- The 2-hour limit on the 10 million LanceDB build is enforced as a 2.5-hour limit on
+  the whole command (build plus queries).
+- A bug found by the smoke test: the FAISS IVF index was encoding residuals, which the
+  direct 8-bit code cannot hold. Fixed, with a test that pins exact distances.
+- What the smoke test showed, for the record: at 100,000 vectors, filtering during
+  search with 64 probes had recall 0.22 in the rarest bin there, in the direction of
+  prediction 5; LanceDB with the filter before the search had recall 0.44 in its rarest
+  bin. The predictions are left as written.
